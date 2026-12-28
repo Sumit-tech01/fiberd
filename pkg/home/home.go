@@ -137,6 +137,12 @@ func drive(ctx context.Context, h Home, a *core.Core, retryEvery time.Duration) 
 				alreadyLogged := isPendingLogged(pending, ev.Token)
 				if tryGrant(ctx, h, a, ev.Token, seq, removedSeq, admittedSeq, alreadyLogged) {
 					pending = upsertPending(pending, ev.Token, seq)
+				} else {
+					// This delivery reached a final outcome. An identical
+					// older pending copy must not be retried later.
+					pending = slices.DeleteFunc(pending, func(p pendingGrant) bool {
+						return bytes.Equal(p.token, ev.Token)
+					})
 				}
 			case GrantRemoved:
 				if len(pending) > 0 {
@@ -223,13 +229,13 @@ func tryGrant(
 	if removedSeq[g.UID] > seq || admittedSeq[g.UID] > seq {
 		return false
 	}
-	admittedSeq[g.UID] = seq
 	g.Token = string(token)
 	a.Redeliver(ctx, g.UID)
 	if code, err := a.Admit(ctx, g); err != nil {
 		log.Printf("home %s: admit %s: %v (%d)", h.Name(), g.UID, err, code)
 		return false
 	}
+	admittedSeq[g.UID] = seq
 	_ = h.PublishReady(ctx, g.UID, true)
 	return false
 }

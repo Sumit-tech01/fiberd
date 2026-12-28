@@ -567,3 +567,77 @@ func TestDriveRetriesVerifyUnavailable(t *testing.T) {
 		waitDone(t, done)
 	})
 }
+
+type scriptedGrantVerifier func(context.Context, []byte) (core.Grant, error)
+
+func (v scriptedGrantVerifier) Verify(ctx context.Context, tok []byte) (core.Grant, error) {
+	return v(ctx, tok)
+}
+
+func TestDrivePermanentRedeliveryDropsIdenticalPendingToken(t *testing.T) {
+	a := newCore(t)
+	tok := token(t, core.Grant{UID: "g1", FiberMax: 1})
+	var calls atomic.Int32
+	a.Verify = scriptedGrantVerifier(func(ctx context.Context, raw []byte) (core.Grant, error) {
+		switch calls.Add(1) {
+		case 1:
+			return core.Grant{}, core.ErrVerifyUnavailable
+		case 2:
+			return core.Grant{}, errors.New("permanent verification failure")
+		default:
+			return grant.InsecureJSONVerifier{}.Verify(ctx, raw)
+		}
+	})
+	// Queue direct deliveries before starting Drive so both arrive before the
+	// first retry tick. A later successful verification must never rescue the
+	// previously queued copy after the redelivery permanently failed.
+	h := &fakeHome{events: make(chan home.GrantEvent, 3)}
+	h.events <- home.GrantEvent{Kind: home.GrantAdded, Token: tok}
+	h.events <- home.GrantEvent{Kind: home.GrantAdded, Token: tok}
+	h.events <- home.GrantEvent{Kind: home.GrantRemoved, UID: "sync"}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); home.DriveWithRetry(ctx, h, a, time.Second) }()
+	defer func() { cancel(); waitDone(t, done) }()
+	waitUntil(t, "both deliveries processed", func() bool {
+		return slices.Contains(h.publishedSlice(), ready{"sync", false})
+	})
+	time.Sleep(1250 * time.Millisecond)
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("verified token %d times, want only the two direct deliveries", got)
+	}
+	if _, ok := a.Ledger.Grant("g1"); ok {
+		t.Fatal("permanently rejected redelivery left a pending copy that was admitted")
+	}
+}
+
+func TestDriveFailedNewerAdmissionDoesNotDiscardOlderPendingGrant(t *testing.T) {
+	a := newCore(t)
+	older := token(t, core.Grant{UID: "g1", FiberMax: 1})
+	newer := token(t, core.Grant{UID: "g1", FiberMax: 2, MinTier: core.TierSnapshot})
+	var recovered atomic.Bool
+	a.Verify = scriptedGrantVerifier(func(ctx context.Context, raw []byte) (core.Grant, error) {
+		if bytes.Equal(raw, newer) {
+			recovered.Store(true)
+		} else if !recovered.Load() {
+			return core.Grant{}, core.ErrVerifyUnavailable
+		}
+		return grant.InsecureJSONVerifier{}.Verify(ctx, raw)
+	})
+	h := &fakeHome{events: make(chan home.GrantEvent, 2)}
+	h.events <- home.GrantEvent{Kind: home.GrantAdded, Token: older}
+	h.events <- home.GrantEvent{Kind: home.GrantAdded, Token: newer}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); home.DriveWithRetry(ctx, h, a, 5*time.Millisecond) }()
+	defer func() { cancel(); waitDone(t, done) }()
+	// The newer token verifies but the runtime cannot admit its requested
+	// tier. Only a successful newer admission can supersede the older token.
+	waitUntil(t, "older pending grant admitted", func() bool {
+		return slices.Contains(h.publishedSlice(), ready{"g1", true})
+	})
+	g, ok := a.Ledger.Grant("g1")
+	if !ok || g.FiberMax != 1 {
+		t.Fatalf("ledger grant = %+v (%v), want older grant with FiberMax=1", g, ok)
+	}
+}
