@@ -34,7 +34,8 @@ import (
 // another home, or failed and kept for diagnosis). Everything else goes.
 // Author images go when no store link names them and no warm in the
 // making holds them (imagesHeld, under templateMu). A resolve unpacks
-// them again.
+// them again. The full artifact cache entry stays until no resolve, warm
+// instance or surviving parent link needs it.
 //
 // Every section of code that loads an entry, files one, or records a
 // use of one (a warm published, a delta's manifest written) holds

@@ -577,8 +577,8 @@ func TestPruneTriggers(t *testing.T) {
 // scratch beside a delta, and what an unpack of author images left
 // beside the sealed tar. Regression: nothing swept them, so a home that
 // crashed mid-warm, mid-import or mid-unpack kept template memory on
-// disk until the same grant, delta or digest was used again. Deltas,
-// their parents and the rest of the cache stay.
+// disk until the same grant, delta or digest was used again. Deltas
+// and their named parents stay; unreferenced artifacts go at the first prune.
 func TestSweepStores(t *testing.T) {
 	hex := shaOf("artifact")
 	cases := []struct {
