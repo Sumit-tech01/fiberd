@@ -233,23 +233,27 @@ func (r *Runtime) removeUnnamed(keep map[string]bool) {
 	r.pruneImages()
 }
 
-// pruneImages removes every <hex>/images under the template cache that
-// no store link names and no warm in the making holds. The caller holds
-// the store, so no link is made meanwhile, and templateMu is taken here
-// so no resolve unpacks meanwhile. A resolve that runs after finds the
-// images gone and unpacks them again.
+// pruneImages removes unused author images, and the full cache entry
+// when neither a parent link nor a warm holds it. The caller holds the
+// store, and templateMu prevents a concurrent resolve or hold change.
+// A later resolve can pull the artifact again.
 func (r *Runtime) pruneImages() {
 	r.templateMu.Lock()
 	defer r.templateMu.Unlock()
 	named := map[string]bool{}
-	ents, _ := os.ReadDir(r.parentsDir())
+	ents, err := os.ReadDir(r.parentsDir())
+	if err != nil {
+		return // cannot establish that cached images are unreferenced
+	}
 	for _, e := range ents {
 		if e.Type()&os.ModeSymlink == 0 {
 			continue
 		}
-		if target, err := os.Readlink(filepath.Join(r.parentsDir(), e.Name())); err == nil {
-			named[filepath.Clean(target)] = true
+		target, err := os.Readlink(filepath.Join(r.parentsDir(), e.Name()))
+		if err != nil {
+			return
 		}
+		named[filepath.Clean(target)] = true
 	}
 	caches, _ := os.ReadDir(r.cfg.TemplateCache)
 	var gone []string
@@ -257,8 +261,17 @@ func (r *Runtime) pruneImages() {
 		if !c.IsDir() || !isHex64(c.Name()) {
 			continue
 		}
-		images := artifact.ImagesDir(filepath.Join(r.cfg.TemplateCache, c.Name()))
+		dir := filepath.Join(r.cfg.TemplateCache, c.Name())
+		images := artifact.ImagesDir(dir)
 		if named[images] || r.imagesHeld[images] > 0 {
+			continue
+		}
+		if r.templatesHeld[dir] == 0 {
+			if err := os.RemoveAll(dir); err != nil {
+				log.Printf("host: prune template %s: %v", c.Name()[:12], err)
+			} else {
+				log.Printf("host: pruned template %s", c.Name()[:12])
+			}
 			continue
 		}
 		if _, err := os.Lstat(images); err != nil {
@@ -284,6 +297,29 @@ func (r *Runtime) releaseImages(images string) {
 		delete(r.imagesHeld, images)
 	}
 	r.templateMu.Unlock()
+}
+
+// holdTemplate records a resolved template while templateMu is held.
+func (r *Runtime) holdTemplate(dir string) {
+	if r.templatesHeld == nil {
+		r.templatesHeld = map[string]int{}
+	}
+	r.templatesHeld[dir]++
+}
+
+// releaseTemplate ends a successful resolve's hold. An established warm
+// transfers that hold to its lifetime, including backend teardown.
+func (r *Runtime) releaseTemplate(dir string) {
+	if dir == "" {
+		return
+	}
+	r.templateMu.Lock()
+	defer r.templateMu.Unlock()
+	if r.templatesHeld[dir] > 1 {
+		r.templatesHeld[dir]--
+	} else {
+		delete(r.templatesHeld, dir)
+	}
 }
 
 // sweepStores removes what a crash left in the clear outside the parent

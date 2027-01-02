@@ -255,12 +255,12 @@ func TestPruneParents(t *testing.T) {
 			}
 			return nil, []string{sha}
 		}},
-		{name: "a link goes, and so do the author images it names under the cache", wantDone: true, setup: func(t *testing.T, r *Runtime) ([]string, []string) {
+		{name: "a link goes, and so does the unused artifact cache it names", wantDone: true, setup: func(t *testing.T, r *Runtime) ([]string, []string) {
 			images := cacheImages(t, r, "linked")
 			if err := os.Symlink(images, filepath.Join(r.parentsDir(), shaOf("linked"))); err != nil {
 				t.Fatal(err)
 			}
-			return []string{filepath.Dir(images)}, []string{shaOf("linked"), images}
+			return nil, []string{shaOf("linked"), filepath.Dir(images)}
 		}},
 		{name: "a link goes, what it names outside the cache stays", wantDone: true, setup: func(t *testing.T, r *Runtime) ([]string, []string) {
 			images := filepath.Join(t.TempDir(), "images")
@@ -641,7 +641,7 @@ func TestSweepStores(t *testing.T) {
 			}
 			return dir
 		}},
-		{name: "a pulled artifact's config stays", stays: true, leave: func(t *testing.T, c *Config) string {
+		{name: "an unused pulled artifact's config goes", stays: false, leave: func(t *testing.T, c *Config) string {
 			return writeLeftover(t, filepath.Join(c.TemplateCache, hex, "config.json"))
 		}},
 		{name: "a file of another name under the delta store stays", stays: true, leave: func(t *testing.T, c *Config) string {
@@ -651,7 +651,8 @@ func TestSweepStores(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var left string
-			newTestRuntime(t, newCodecBackend(core.TierCheckpoint), func(c *Config) { left = tc.leave(t, c) })
+			rt := newTestRuntime(t, newCodecBackend(core.TierCheckpoint), func(c *Config) { left = tc.leave(t, c) })
+			pruned(t, rt)
 			if exists(left) != tc.stays {
 				t.Fatalf("%s exists %v after New, want %v", left, !tc.stays, tc.stays)
 			}

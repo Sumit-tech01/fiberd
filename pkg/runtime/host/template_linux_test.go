@@ -457,7 +457,9 @@ func TestPruneAuthorImages(t *testing.T) {
 				t.Fatalf("images %v, link %v after a prune with the warm up; want both", exists(images), exists(link))
 			}
 			rt.DropTemplate("g1")
-			waitFor(t, "the images and their link to go", func() bool { return !exists(images) && !exists(link) })
+			waitFor(t, "the whole unused template and its link to go", func() bool {
+				return !exists(filepath.Dir(images)) && !exists(link)
+			})
 			if err := rt.PrepareTemplate(ctx, grant("g1")); err != nil {
 				t.Fatalf("PrepareTemplate again: %v", err)
 			}
@@ -483,7 +485,9 @@ func TestPruneAuthorImages(t *testing.T) {
 				t.Fatalf("the second warm's parent = %v %v", p, err)
 			}
 			rt.DropTemplate("g2")
-			waitFor(t, "the images to go with the second warm", func() bool { return !exists(images) && !exists(link) })
+			waitFor(t, "the cache to go with the second warm", func() bool {
+				return !exists(filepath.Dir(images)) && !exists(link)
+			})
 		}},
 		{name: "a resolve in flight keeps its images through a prune until its warm names them", run: func(t *testing.T, rt *Runtime, images, _ string) {
 			tpl, err := rt.resolveTemplate(ctx, imaged, "g1")
@@ -496,8 +500,13 @@ func TestPruneAuthorImages(t *testing.T) {
 			}
 			rt.releaseImages(images)
 			pruned(t, rt)
-			if exists(images) {
-				t.Fatal("the images stayed after the warm in the making let them go")
+			if !exists(filepath.Dir(images)) {
+				t.Fatal("the cache vanished while its resolve was held")
+			}
+			rt.releaseTemplate(tpl.Dir)
+			pruned(t, rt)
+			if exists(filepath.Dir(images)) {
+				t.Fatal("unused cache stayed after the resolve let it go")
 			}
 		}},
 		{name: "images a warm never came to name go at the next prune", failLoad: true, run: func(t *testing.T, rt *Runtime, images, link string) {

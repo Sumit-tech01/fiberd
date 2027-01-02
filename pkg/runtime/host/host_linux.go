@@ -120,6 +120,9 @@ type Runtime struct {
 	// images, so the prune leaves those images (parents_linux.go).
 	templateMu sync.Mutex
 	imagesHeld map[string]int
+	// templatesHeld covers the interval from resolve through backend unwarm.
+	// The pruner maintains the separate parent-link protection for deltas.
+	templatesHeld map[string]int
 
 	devicesMu      sync.Mutex
 	deviceChannels map[string]core.DeviceChannel // grant uid -> what the home provisioned
@@ -951,6 +954,7 @@ func (r *Runtime) PrepareTemplate(ctx context.Context, g core.Grant) error {
 	}
 	tpl, err := r.resolveTemplate(ctx, g.TemplateDigest, g.UID)
 	if err != nil {
+		r.pokePrune()
 		return err
 	}
 	// A snapshot opened for this warm is its alone, and goes with a warm
@@ -959,6 +963,8 @@ func (r *Runtime) PrepareTemplate(ctx context.Context, g core.Grant) error {
 	defer func() {
 		if !published {
 			removeSnapshot(tpl)
+			r.releaseTemplate(tpl.Dir)
+			r.pokePrune()
 		}
 	}()
 	// The images a resolve unpacked are held until the warm names them
@@ -1216,7 +1222,11 @@ func (r *Runtime) resolveTemplate(ctx context.Context, digest, grantUID string) 
 	// snapshot in a format the backend does not restore is refused, never
 	// taken for CRIU images.
 	if cfg.ImagesFormat != "" {
-		return r.snapshotTemplate(digest, grantUID, dir, cfg)
+		tpl, err := r.snapshotTemplate(digest, grantUID, dir, cfg)
+		if err == nil {
+			r.holdTemplate(dir)
+		}
+		return tpl, err
 	}
 	// Author images are sealed to the fleet. A home that makes parents
 	// from them opens them with the master, checks their hash, and
@@ -1238,6 +1248,7 @@ func (r *Runtime) resolveTemplate(ctx context.Context, digest, grantUID string) 
 	if unpacked {
 		tpl.ImagesDir = artifact.ImagesDir(dir)
 	}
+	r.holdTemplate(dir)
 	return tpl, nil
 }
 
@@ -1389,6 +1400,7 @@ func (r *Runtime) warmGone(grantUID string, instance uint64) {
 	}
 	if z != nil {
 		removeSnapshot(z.template)
+		r.releaseTemplate(z.template.Dir)
 	}
 	r.pokePrune() // its parent, unless a delta names it
 	log.Printf("host: warm instance gone grant=%s", grantUID)
@@ -1414,6 +1426,7 @@ func (r *Runtime) DropTemplate(grantUID string) {
 	r.discard(ps)
 	r.be.Unwarm(z.id)
 	removeSnapshot(z.template)
+	r.releaseTemplate(z.template.Dir)
 	r.dropEngineDir(grantUID)
 	for _, d := range []cgroup.Dir{z.zcg, z.fcg, z.cg} {
 		if err := d.SetMemoryMin(0); err != nil {
